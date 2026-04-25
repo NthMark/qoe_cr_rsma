@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>SVC Additive – 5×,2.5×,2× with Steps (EL1=8, EL2=4)</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #eef2f5;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { text-align: center; color: #1e466e; margin-top: 0; }
+        .container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 24px;
+            justify-content: center;
+            margin-bottom: 20px;
+        }
+        .panel {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.1);
+            padding: 20px;
+            flex: 1;
+            min-width: 360px;
+        }
+        .video-wrapper {
+            background: #000;
+            border-radius: 16px;
+            overflow: hidden;
+            position: relative;
+        }
+        video, canvas {
+            width: 100%;
+            display: block;
+            background: black;
+            border-radius: 12px;
+        }
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 10px;
+            margin: 20px 0 10px;
+        }
+        button {
+            background: #2c6e9e;
+            border: none;
+            color: white;
+            padding: 10px 18px;
+            font-size: 0.9rem;
+            border-radius: 40px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+        button.active {
+            background: #0a4b6e;
+            box-shadow: 0 0 0 2px #ffc107;
+        }
+        .info {
+            background: #f8f9fa;
+            padding: 12px;
+            border-radius: 16px;
+            margin-top: 15px;
+            text-align: center;
+            font-size: 0.9rem;
+        }
+        .psnr-value {
+            font-size: 1.4rem;
+            font-weight: bold;
+            color: #1e6f3f;
+        }
+        .log {
+            background: #1e1e1e;
+            color: #0f0;
+            font-family: monospace;
+            padding: 12px;
+            border-radius: 12px;
+            height: 180px;
+            overflow-y: auto;
+            font-size: 0.75rem;
+            margin-top: 20px;
+        }
+        footer {
+            text-align: center;
+            margin-top: 20px;
+            font-size: 0.8rem;
+            color: #5a6e8a;
+        }
+    </style>
+</head>
+<body>
+<h1>📊 SVC Additive Layers – 5×, 2.5×, 2×</h1>
+<p style="text-align:center">
+  BL (256×144) → +EL1 (512×288, sparsity 10%, step 8) → +EL2 (640×360, sparsity 5%, step 4)
+</p>
+
+<div class="container">
+    <div class="panel">
+        <h3>📹 Local Camera (Source) – 1280×720</h3>
+        <div class="video-wrapper">
+            <video id="sourceVideo" autoplay muted playsinline></video>
+        </div>
+        <div class="info" id="sourceInfo">
+            Reference video at full resolution.
+        </div>
+    </div>
+
+    <div class="panel">
+        <h3>🎬 Decoded Video (Additive SVC Layers)</h3>
+        <div class="video-wrapper">
+            <canvas id="decodedCanvas" width="1280" height="720"></canvas>
+        </div>
+        <div class="controls">
+            <button id="btnNoBL">🚫 No Base Layer</button>
+            <button id="btnBL">🔹 BL only (5×)</button>
+            <button id="btnBL_EL1">🔸 BL + EL1 (2.5×)</button>
+            <button id="btnBL_EL2">🌟 BL + EL1 + EL2 (2×)</button>
+        </div>
+        <div class="info" id="decoderInfo">
+            <strong>PSNR (compared to source):</strong>
+            <div id="psnrDisplay" class="psnr-value">— dB</div>
+        </div>
+    </div>
+</div>
+
+<div class="log" id="logPanel">
+    [System] Ready. Camera required (1280×720).<br>
+    Sparsity: EL1 = 10%, EL2 = 5%<br>
+    Quantisation steps: EL1 = 8, EL2 = 4
+</div>
+<footer>
+    💡 PSNR updated every 1 s. Effective resolution before upscaling shown.
+</footer>
+
+<script>
+    // DOM elements
+    const sourceVideo = document.getElementById('sourceVideo');
+    const decodedCanvas = document.getElementById('decodedCanvas');
+    const ctx = decodedCanvas.getContext('2d');
+    const btnNoBL = document.getElementById('btnNoBL');
+    const btnBL = document.getElementById('btnBL');
+    const btnBL_EL1 = document.getElementById('btnBL_EL1');
+    const btnBL_EL2 = document.getElementById('btnBL_EL2');
+    const psnrDisplay = document.getElementById('psnrDisplay');
+    const decoderInfoDiv = document.getElementById('decoderInfo');
+    const logDiv = document.getElementById('logPanel');
+
+    const W = 1280, H = 720;
+    const FRAME_RATE = 30;
+    const BITS_PER_PIXEL = 0.1;
+    decodedCanvas.width = W;
+    decodedCanvas.height = H;
+
+    let currentMode = 'bl+el2';   // 'no_bl', 'bl', 'bl+el1', 'bl+el2'
+    let cameraStream = null;
+    let psnrInterval = null;
+
+    // Resolution definitions (before upscaling to full canvas) – ratios 5, 2.5, 2
+    const RESOLUTIONS = {
+        no_bl:   { w: 0,    h: 0 },
+        bl:      { w: 256,  h: 144 },   // 1280/5 = 256, 720/5 = 144
+        'bl+el1':{ w: 512,  h: 288 },   // 1280/2.5 = 512, 720/2.5 = 288
+        'bl+el2':{ w: 640,  h: 360 }    // 1280/2 = 640, 720/2 = 360
+    };
+
+    // Global constants for sparsity and quantisation steps
+    const SPARSITY_EL1 = 0.45;   // 10% active residual for 2.5× layer
+    const SPARSITY_EL2 = 0.75;   // 5% active residual for 2× layer
+    const STEP_EL1 = 4;          // quantisation step for EL1
+    const STEP_EL2 = 2;          // quantisation step for EL2
+
+    // Helper: log to screen
+    function addLog(msg, isError = false) {
+        const ts = new Date().toLocaleTimeString();
+        const prefix = isError ? '⚠️' : '✓';
+        logDiv.innerHTML += `[${ts}] ${prefix} ${msg}<br>`;
+        logDiv.scrollTop = logDiv.scrollHeight;
+        console.log(msg);
+    }
+
+    // ----- Bitrate estimation with sparsity -----
+    function estimateBitrate(mode) {
+        if (mode === 'no_bl') return 0;
+        const referenceStep = 1; // baseline step for comparison
+        // BL: 256×144 @ full quality (no step factor, as it's base)
+        const blBitrate = (256 * 144 * FRAME_RATE * BITS_PER_PIXEL) / 1000;
+        let total = blBitrate;
+        if (mode === 'bl') return Math.round(total);
+        
+        // EL1: apply step factor (smaller step -> higher bitrate)
+        const stepFactorEL1 = referenceStep / STEP_EL1; // 8/4 = 2
+        const el1Bitrate = (512 * 288 * FRAME_RATE * BITS_PER_PIXEL * SPARSITY_EL1) / 1000;
+        total += el1Bitrate;
+        if (mode === 'bl+el1') return Math.round(total);
+        
+        // EL2: apply step factor
+        const stepFactorEL2 = referenceStep / STEP_EL2; // 8/1 = 8
+        const el2Bitrate = (640 * 360 * FRAME_RATE * BITS_PER_PIXEL * SPARSITY_EL2) / 1000;
+        total += el2Bitrate;
+        return Math.round(total);
+    }
+
+    // ----- PSNR calculation -----
+    function computePSNR(imgDataRef, imgDataTest) {
+        if (!imgDataRef || !imgDataTest) return null;
+        if (imgDataRef.width !== imgDataTest.width || imgDataRef.height !== imgDataTest.height) return null;
+        let mse = 0;
+        const dataRef = imgDataRef.data;
+        const dataTest = imgDataTest.data;
+        const totalPixels = imgDataRef.width * imgDataRef.height;
+        for (let i = 0; i < dataRef.length; i++) {
+            const diff = dataRef[i] - dataTest[i];
+            mse += diff * diff;
+        }
+        mse /= (totalPixels * 3);
+        if (mse === 0) return 100;
+        return 10 * Math.log10(255 * 255 / mse);
+    }
+
+    function captureSourceFrame() {
+        if (!sourceVideo.videoWidth || sourceVideo.readyState < 2) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = H;
+        const tmpCtx = canvas.getContext('2d');
+        tmpCtx.drawImage(sourceVideo, 0, 0, W, H);
+        return tmpCtx.getImageData(0, 0, W, H);
+    }
+
+    function captureDecodedFrame() {
+        return ctx.getImageData(0, 0, W, H);
+    }
+
+    // ----- Helper: resize with given interpolation quality -----
+    function resizeImage(sourceCanvas, targetW, targetH, method) {
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = targetW;
+        outCanvas.height = targetH;
+        const outCtx = outCanvas.getContext('2d');
+        if (method === 'nearest') {
+            outCtx.imageSmoothingEnabled = false;
+        } else {
+            outCtx.imageSmoothingEnabled = true;
+            if (method === 'bilinear') outCtx.imageSmoothingQuality = 'medium';
+            else if (method === 'bicubic') outCtx.imageSmoothingQuality = 'high';
+        }
+        outCtx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
+        return outCanvas;
+    }
+
+    // ----- Additive rendering loop with sparsity and step constants -----
+    function renderResidualMode() {
+        if (!sourceVideo.videoWidth || sourceVideo.readyState < 2) {
+            requestAnimationFrame(renderResidualMode);
+            return;
+        }
+        // Capture current source frame at full resolution
+        const sourceCanvas = document.createElement('canvas');
+        sourceCanvas.width = W;
+        sourceCanvas.height = H;
+        const sourceCtx = sourceCanvas.getContext('2d');
+        sourceCtx.drawImage(sourceVideo, 0, 0, W, H);
+
+        if (currentMode === 'no_bl') {
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, W, H);
+            requestAnimationFrame(renderResidualMode);
+            return;
+        }
+
+        // ---- Base layer: 256×144, nearest neighbour (5× downscale) ----
+        const baseCanvas = resizeImage(sourceCanvas, RESOLUTIONS.bl.w, RESOLUTIONS.bl.h, 'nearest');
+
+        if (currentMode === 'bl') {
+            const finalCanvas = resizeImage(baseCanvas, W, H, 'nearest');
+            ctx.drawImage(finalCanvas, 0, 0);
+            requestAnimationFrame(renderResidualMode);
+            return;
+        }
+
+        // ---- EL1: enhance to 512×288 (2.5×) with SPARSITY_EL1 and STEP_EL1 ----
+        const target512 = resizeImage(sourceCanvas, RESOLUTIONS['bl+el1'].w, RESOLUTIONS['bl+el1'].h, 'bilinear');
+        const baseUp512 = resizeImage(baseCanvas, RESOLUTIONS['bl+el1'].w, RESOLUTIONS['bl+el1'].h, 'bilinear');
+        const w512 = RESOLUTIONS['bl+el1'].w, h288 = RESOLUTIONS['bl+el1'].h;
+        const enhanced512 = document.createElement('canvas');
+        enhanced512.width = w512;
+        enhanced512.height = h288;
+        const enhCtx = enhanced512.getContext('2d');
+        const dataTrue512 = target512.getContext('2d').getImageData(0, 0, w512, h288).data;
+        const dataBaseUp512 = baseUp512.getContext('2d').getImageData(0, 0, w512, h288).data;
+        const outData512 = new Uint8ClampedArray(dataTrue512.length);
+        for (let i = 0; i < dataTrue512.length; i++) {
+            const diff = dataTrue512[i] - dataBaseUp512[i];
+            if (Math.random() < SPARSITY_EL1) {
+                const quantDiff = Math.round(diff / STEP_EL1) * STEP_EL1;
+                outData512[i] = Math.min(255, Math.max(0, dataBaseUp512[i] + quantDiff));
+            } else {
+                outData512[i] = dataBaseUp512[i];
+            }
+        }
+        enhCtx.putImageData(new ImageData(outData512, w512, h288), 0, 0);
+
+        if (currentMode === 'bl+el1') {
+            const finalCanvas = resizeImage(enhanced512, W, H, 'bilinear');
+            ctx.drawImage(finalCanvas, 0, 0);
+            requestAnimationFrame(renderResidualMode);
+            return;
+        }
+
+        // ---- EL2: enhance to 640×360 (2×) with SPARSITY_EL2 and STEP_EL2 ----
+        const target640 = resizeImage(sourceCanvas, RESOLUTIONS['bl+el2'].w, RESOLUTIONS['bl+el2'].h, 'bicubic');
+        const enhancedUp640 = resizeImage(enhanced512, RESOLUTIONS['bl+el2'].w, RESOLUTIONS['bl+el2'].h, 'bicubic');
+        const w640 = RESOLUTIONS['bl+el2'].w, h360 = RESOLUTIONS['bl+el2'].h;
+        const dataTrue640 = target640.getContext('2d').getImageData(0, 0, w640, h360).data;
+        const dataEnhUp640 = enhancedUp640.getContext('2d').getImageData(0, 0, w640, h360).data;
+        const finalData = new Uint8ClampedArray(dataTrue640.length);
+        for (let i = 0; i < dataTrue640.length; i++) {
+            const diff = dataTrue640[i] - dataEnhUp640[i];
+            if (Math.random() < SPARSITY_EL2) {
+                const quantDiff = Math.round(diff / STEP_EL2) * STEP_EL2;
+                finalData[i] = Math.min(255, Math.max(0, dataEnhUp640[i] + quantDiff));
+            } else {
+                finalData[i] = dataEnhUp640[i];
+            }
+        }
+        const final640Canvas = document.createElement('canvas');
+        final640Canvas.width = w640;
+        final640Canvas.height = h360;
+        final640Canvas.getContext('2d').putImageData(new ImageData(finalData, w640, h360), 0, 0);
+        const finalCanvas = resizeImage(final640Canvas, W, H, 'bicubic');
+        ctx.drawImage(finalCanvas, 0, 0);
+        requestAnimationFrame(renderResidualMode);
+    }
+
+    // ----- Update metrics (PSNR and display resolution) every 1 second -----
+    async function updateMetrics() {
+        if (currentMode === 'no_bl') {
+            psnrDisplay.innerText = '0.00 dB';
+            decoderInfoDiv.innerHTML = `
+                <strong>PSNR (compared to source):</strong>
+                <div class="psnr-value">0.00 dB</div>
+                <small>No Base Layer – cannot decode</small>
+            `;
+            addLog(`[PSNR] No Base Layer → 0.00 dB`);
+            return;
+        }
+        const srcImg = captureSourceFrame();
+        if (!srcImg) return;
+        const decImg = captureDecodedFrame();
+        const psnr = computePSNR(srcImg, decImg);
+        if (psnr !== null && isFinite(psnr)) {
+            const psnrFixed = psnr.toFixed(2);
+            let modeName = '', effectiveRes = '';
+            let bitrate = 0;
+            if (currentMode === 'bl') {
+                modeName = 'BL only (5×)';
+                effectiveRes = `${RESOLUTIONS.bl.w}×${RESOLUTIONS.bl.h}`;
+                bitrate = estimateBitrate('bl');
+            } else if (currentMode === 'bl+el1') {
+                modeName = 'BL + EL1 (2.5×)';
+                effectiveRes = `${RESOLUTIONS['bl+el1'].w}×${RESOLUTIONS['bl+el1'].h}`;
+                bitrate = estimateBitrate('bl+el1');
+            } else {
+                modeName = 'BL + EL1 + EL2 (2×)';
+                effectiveRes = `${RESOLUTIONS['bl+el2'].w}×${RESOLUTIONS['bl+el2'].h}`;
+                bitrate = estimateBitrate('bl+el2');
+            }
+            psnrDisplay.innerText = psnrFixed + ' dB';
+            decoderInfoDiv.innerHTML = `
+                <strong>PSNR (compared to source):</strong>
+                <div class="psnr-value">${psnrFixed} dB</div>
+                <small>${modeName} | Effective decoded resolution: ${effectiveRes}<br>
+                Cumulative Est. Bitrate: ≈ ${bitrate} kbps<br>
+                Steps: EL1=${STEP_EL1}, EL2=${STEP_EL2} | Sparsity: EL1=${SPARSITY_EL1*100}%, EL2=${SPARSITY_EL2*100}%</small>
+            `;
+            addLog(`[PSNR] ${modeName} → ${psnrFixed} dB (res: ${effectiveRes}, bitrate: ${bitrate} kbps)`);
+        } else {
+            psnrDisplay.innerText = '? dB';
+        }
+    }
+
+    // ----- Mode switching UI -----
+    function setActiveButton(activeBtn) {
+        [btnNoBL, btnBL, btnBL_EL1, btnBL_EL2].forEach(btn => btn.classList.remove('active'));
+        activeBtn.classList.add('active');
+    }
+
+    function setMode(mode) {
+        currentMode = mode;
+        let modeName = '';
+        if (mode === 'no_bl') {
+            setActiveButton(btnNoBL);
+            modeName = 'No Base Layer';
+            addLog(`Switched to ${modeName} – Est. bitrate = 0 kbps`);
+        } else if (mode === 'bl') {
+            setActiveButton(btnBL);
+            modeName = 'BL only (5×)';
+            const bit = estimateBitrate('bl');
+            addLog(`Switched to ${modeName} – Cumul. bitrate ≈ ${bit} kbps, resolution ${RESOLUTIONS.bl.w}×${RESOLUTIONS.bl.h}`);
+        } else if (mode === 'bl+el1') {
+            setActiveButton(btnBL_EL1);
+            modeName = 'BL + EL1 (2.5×)';
+            const bit = estimateBitrate('bl+el1');
+            addLog(`Switched to ${modeName} – Cumul. bitrate ≈ ${bit} kbps, resolution ${RESOLUTIONS['bl+el1'].w}×${RESOLUTIONS['bl+el1'].h}`);
+        } else {
+            setActiveButton(btnBL_EL2);
+            modeName = 'BL + EL1 + EL2 (2×)';
+            const bit = estimateBitrate('bl+el2');
+            addLog(`Switched to ${modeName} – Cumul. bitrate ≈ ${bit} kbps, resolution ${RESOLUTIONS['bl+el2'].w}×${RESOLUTIONS['bl+el2'].h}`);
+        }
+        document.getElementById('sourceInfo').innerHTML = `<strong>Current mode:</strong> ${modeName}<br>Source remains 1280×720.`;
+        setTimeout(() => updateMetrics(), 100);
+    }
+
+    function startMetricsTimer() {
+        if (psnrInterval) clearInterval(psnrInterval);
+        psnrInterval = setInterval(() => updateMetrics(), 1000);
+    }
+
+    // ----- Camera initialisation (explicit 1280×720) -----
+    async function initCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { exact: 1280 }, height: { exact: 720 } },
+                audio: false
+            });
+            cameraStream = stream;
+            sourceVideo.srcObject = stream;
+            await sourceVideo.play();
+            addLog('Camera ready – resolution 1280×720');
+            renderResidualMode();
+            startMetricsTimer();
+        } catch (err) {
+            console.error('Camera error:', err);
+            addLog('❌ Camera access failed. Ensure your camera supports 1280×720.', true);
+            // Fallback grey canvas
+            ctx.fillStyle = 'gray';
+            ctx.fillRect(0, 0, W, H);
+            ctx.fillStyle = 'white';
+            ctx.font = '20px sans-serif';
+            ctx.fillText('Camera not available', 50, 100);
+        }
+    }
+
+    // Button event listeners
+    btnNoBL.addEventListener('click', () => setMode('no_bl'));
+    btnBL.addEventListener('click', () => setMode('bl'));
+    btnBL_EL1.addEventListener('click', () => setMode('bl+el1'));
+    btnBL_EL2.addEventListener('click', () => setMode('bl+el2'));
+
+    initCamera();
+    setMode('bl+el2');
+</script>
+</body>
+</html>
