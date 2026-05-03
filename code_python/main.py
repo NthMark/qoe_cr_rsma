@@ -37,7 +37,12 @@ print(f"Generating {cfg.N_channel} channel realizations "
       f"(K_su={cfg.K_su}, N_t={cfg.N_t}) ...")
 H_SU_all, h_PU_all = channel_generate(
     cfg.N_t, cfg.K_su, cfg.N_channel,
-    cfg.sigma_SU[:cfg.K_su], cfg.sigma_PU, rng
+    cfg.sigma_SU[:cfg.K_su], cfg.sigma_PU, rng,
+    use_path_loss=cfg.use_path_loss,
+    d_su_bs=cfg.d_su_bs,
+    d_pu_bs=cfg.d_pu_bs,
+    ref_loss_dB=cfg.ref_loss_dB,
+    path_loss_exp=cfg.path_loss_exp,
 )
 print("Done.\n")
 

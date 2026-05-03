@@ -48,7 +48,7 @@ cfg.N_channel = 200   # MC realisations (reduce for speed)
 cfg.sigma_SU  = [1.0, 1.5]  # different channel strengths → fairness problem visible
 
 rng = np.random.default_rng(cfg.seed)
-rd  = cfg.RD    # RDParams: a=48, b=30, c=2.5, R_BL=0.5
+rd  = cfg.RD    # RDParams: alpha=10, beta=35, R_BL=0.5
 qoe = cfg.QoE
 
 R_BL = rd.R_BL   # 0.5 bps/Hz — BL threshold
@@ -57,7 +57,7 @@ R_EL = 1.5        # bps/Hz — EL threshold
 print("=" * 60)
 print("  QoE Max-Min Fairness — Analytical Analysis")
 print(f"  K_su={cfg.K_su}  N_t={cfg.N_t}  N_ch={cfg.N_channel}")
-print(f"  R-D model: PSNR(R) = {rd.a} - {rd.b}·exp(-{rd.c}·R)")
+print(f"  R-D model: PSNR(R) = {rd.alpha}·ln(R) + {rd.beta}")
 print(f"  BL threshold: {R_BL} bps/Hz  |  EL threshold: {R_EL} bps/Hz")
 print("=" * 60)
 
@@ -120,7 +120,8 @@ snr = cfg.snrdB_list
 # Figure 1 — Rate-Distortion curve
 # ─────────────────────────────────────────────
 R_range = np.linspace(0, 4, 500)
-psnr_rd = rd.a - rd.b * np.exp(-rd.c * R_range)
+R_plot = np.maximum(R_range, 1e-15)
+psnr_rd = rd.alpha * np.log(R_plot) + rd.beta
 
 fig1, ax1 = plt.subplots(figsize=(8, 5))
 

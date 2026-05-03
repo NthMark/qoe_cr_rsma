@@ -5,16 +5,20 @@ for Scalable Video Streaming in Uplink CR-RSMA Networks.
 """
 import numpy as np
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 
 @dataclass
 class RDParams:
-    """Rate-distortion model: PSNR(R) = a - b * exp(-c * R)"""
-    a: float = 48.0    # PSNR saturation (dB)
-    b: float = 30.0    # PSNR drop at zero rate
-    c: float = 2.5     # Decay constant
-    R_BL: float = 0.5  # Minimum rate for Base Layer decode (bps/Hz)
+    """Rate-distortion model: PSNR(R) = alpha * ln(R) + beta  (natural log, dB).
+
+    Matches SourceForReport.md Q3 / TECHNIQUE.md (P1) formulation.
+    alpha > 0 is the rate-quality slope; beta is PSNR at R = 1 bps/Hz.
+    PSNR is treated as 0 for R < R_BL (base layer not decoded).
+    """
+    alpha: float = 10.0  # Rate-quality slope (dB per nat)
+    beta:  float = 35.0  # Base PSNR at R = 1 bps/Hz (dB)
+    R_BL:  float = 0.5   # Minimum rate for Base Layer decode (bps/Hz)
 
 
 @dataclass
@@ -51,14 +55,13 @@ class QoEParams:
 class Config:
     # ---- Network ----
     K_su: int = 2          # Number of secondary users
-    N_t: int = 2           # BS receive antennas
+    N_t: int = 1           # BS receive antennas (SISO: 1)
 
     # ---- Power ----
     snrdB_list: np.ndarray = field(
         default_factory=lambda: np.arange(5, 35, 5, dtype=float)
     )
-    Pt_PU: float = 1.0     # PU transmit power (normalized)
-
+    Pt_PU: float = 5.0     # PU transmit power (normalized)
     # ---- CR threshold ----
     R_PU_req: float = 1.0  # PU minimum required rate (bps/Hz)
 
@@ -80,6 +83,12 @@ class Config:
     # ---- Channel ----
     sigma_SU: List[float] = field(default_factory=lambda: [1.0, 1.0])
     sigma_PU: float = 1.0
+    # Optional distance-based path-loss (used when `use_path_loss=True`)
+    use_path_loss: bool = False
+    d_su_bs: Optional[List[float]] = None  # SU -> BS distances (m) or None
+    d_pu_bs: Optional[float] = None       # PU -> BS distance (m) or None
+    ref_loss_dB: float = 30.0
+    path_loss_exp: float = 3.5
 
     # ---- Random seed (reproducibility) ----
     seed: int = 42
@@ -88,3 +97,15 @@ class Config:
         # Ensure sigma_SU length matches K_su
         if len(self.sigma_SU) < self.K_su:
             self.sigma_SU = [1.0] * self.K_su
+        # Initialize distance arrays/defaults for optional path-loss model
+        if self.d_su_bs is None:
+            # default per-user distance = 1.0 (unit distance)
+            self.d_su_bs = [1.0] * self.K_su
+        elif isinstance(self.d_su_bs, (int, float)):
+            self.d_su_bs = [float(self.d_su_bs)] * self.K_su
+        elif len(self.d_su_bs) < self.K_su:
+            # pad with last value if shorter
+            self.d_su_bs = list(self.d_su_bs) + [float(self.d_su_bs[-1])] * (self.K_su - len(self.d_su_bs))
+
+        if self.d_pu_bs is None:
+            self.d_pu_bs = 1.0

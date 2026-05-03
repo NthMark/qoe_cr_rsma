@@ -17,3 +17,4 @@ from .qoe_mmf_sca import qoe_mmf_sca
 from .baselines import baselines
 from .jain_fairness import jain_fairness
 from .video_svc import prepare_video, decode_received, compute_video_psnr, psnr_to_mos_video
+from .video_svc_jsvm import prepare_video_jsvm, decode_received_jsvm

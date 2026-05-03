@@ -78,7 +78,12 @@ for k, src in enumerate(SOURCE_VIDEOS):
 print("\n[2] Generating uplink channels (users -> BS)...")
 rng = np.random.default_rng(cfg.seed)
 H_SU_all, h_PU_all = channel_generate(
-    cfg.N_t, cfg.K_su, 1, cfg.sigma_SU[:cfg.K_su], cfg.sigma_PU, rng
+    cfg.N_t, cfg.K_su, 1, cfg.sigma_SU[:cfg.K_su], cfg.sigma_PU, rng,
+    use_path_loss=cfg.use_path_loss,
+    d_su_bs=cfg.d_su_bs,
+    d_pu_bs=cfg.d_pu_bs,
+    ref_loss_dB=cfg.ref_loss_dB,
+    path_loss_exp=cfg.path_loss_exp,
 )
 H_SU = H_SU_all[:, :, 0]   # N_t x K_su
 h_PU = h_PU_all[:, :, 0].ravel()

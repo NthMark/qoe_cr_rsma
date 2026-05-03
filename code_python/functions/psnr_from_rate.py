@@ -1,7 +1,7 @@
 """psnr_from_rate.py  —  Rate → PSNR mapping.
 
 Provides two modes:
- - analytic exponential model using `RDParams` (legacy)
+ - analytic log model using `RDParams`: PSNR(R) = alpha*ln(R) + beta
  - data-driven piecewise-linear R-D curve (built from `SVCPacketParams`) when
    `Config().use_rd_curve` is True. The RD curve is cached on first use.
 """
@@ -48,8 +48,8 @@ def psnr_from_rate(R: np.ndarray, rd: RDParams) -> np.ndarray:
         R_arr, D_arr = _rd_cache
         return psnr_from_rd_curve(R, R_arr, D_arr)
 
-    # Legacy analytic model
+    # Analytic log model: PSNR(R) = alpha * ln(R) + beta
     psnr = np.zeros_like(R)
     idx = R >= rd.R_BL
-    psnr[idx] = rd.a - rd.b * np.exp(-rd.c * R[idx])
+    psnr[idx] = rd.alpha * np.log(np.maximum(R[idx], 1e-15)) + rd.beta
     return psnr
